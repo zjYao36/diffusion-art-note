@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DiffusionNFT vs DiffusionART 深度技术笔记</title>
+  <link rel="stylesheet" href="vendor/katex/katex.min.css" />
+  <script defer src="vendor/katex/katex.min.js"></script>
+  <script defer src="vendor/katex/contrib/auto-render.min.js"></script>
+  <link rel="stylesheet" href="assets/note.css" />
+<meta property="og:image" content="https://zjyao36.github.io/diffusion-art-note/assets/preview.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Cursor">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+  <div id="progress-bar"></div>
+
+  <div class="layout">
+    <!-- Sticky Sidebar TOC -->
+    <aside class="toc">
+      <div class="toc-title">
+        <span>研究笔记目录</span>
+        <span style="font-weight:500;color:#94a3b8;">Note</span>
+      </div>
+      <nav id="toc-nav">
+        <a href="#sec-overview">0. 核心结论与全局对比</a>
+        <a href="#sec-nft">1. DiffusionNFT 结构深度解剖</a>
+        <a href="#sec-nft-loss" class="sub">1.1 Loss 展开与三项拆解</a>
+        <a href="#sec-nft-collision" class="sub">1.2 多对一碰撞与 E[u_t | s_t]</a>
+        <a href="#sec-nft-cov" class="sub">1.3 协方差项 2Cov(r, u_t | s_t)</a>
+        <a href="#sec-bridge">2. 核心症结：去除一致性误差与 EMA 恢复力</a>
+        <a href="#sec-art">3. DiffusionART 的三大核心机制</a>
+        <a href="#sec-art-agg" class="sub">3.1 指数倾斜、协方差与 RMS 归一化</a>
+        <a href="#sec-art-qa" class="sub">↳ 侧边栏答疑（τ=0 与 x̄₀）</a>
+        <a href="#sec-art-twostep" class="sub">3.2 Two-Update 自适应恢复</a>
+        <a href="#sec-art-mask" class="sub">3.3 ODE Trust-Region Masking</a>
+        <a href="#sec-scenario">4. 实战场景：低多样性 Rollout 下 ART 为何胜出</a>
+        <a href="#sec-checklist" class="sub">4.2 双刃剑风险与工程清单</a>
+      </nav>
+      <div class="toc-legend">
+        <div style="font-weight:700;margin-bottom:8px;color:var(--ink);">全篇色标约定</div>
+        <div class="legend-row"><span class="dot" style="background:var(--nft-red);"></span><span>前向-反向一致性误差 \(e\)</span></div>
+        <div class="legend-row"><span class="dot" style="background:var(--rest-amber);"></span><span>恢复力 / EMA 锚点弹簧 \(-d\)</span></div>
+        <div class="legend-row"><span class="dot" style="background:var(--art-green);"></span><span>纯 Reward 引导 \(g / G(c)\)</span></div>
+        <div class="legend-row"><span class="dot" style="background:var(--art-blue);"></span><span>反向 ODE 轨迹与 Trust-Region</span></div>
+        <div class="legend-row"><span class="dot" style="background:var(--purple);"></span><span>侧边栏深度问答整合</span></div>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main>
+      <!-- Hero -->
+      <header class="hero">
+        <div class="hero-badges">
+          <span class="badge red">DiffusionNFT · ICLR 2026 Oral</span>
+          <span class="badge green">DiffusionART · arXiv:2610.12572</span>
+          <span class="badge">视频生成在线 RL 笔记</span>
+        </div>
+        <h1>从 DiffusionNFT 到 DiffusionART：原理拆解、力学可视化与低多样性视频 Rollout 诊断</h1>
+        <p>
+          这份笔记完整梳理了我们关于 DiffusionNFT 梯度结构、前向加噪条件期望、EMA 恢复力悖论以及 DiffusionART 三大机制的全部推导与侧边栏深度讨论，并通过交互式可视化解释为什么在“Rollout 差异很小”的视频任务中，ART 能带来质的飞跃。
+        </p>
+        <div class="hero-scenario">
+          <div style="font-size:20px;line-height:1;">🎬</div>
+          <div>
+            <strong>核心实验现象：</strong>当每个 prompt Rollout <strong>\(K=4\) 条视频且彼此差异很小</strong>时，使用 DiffusionNFT 几乎无法把 Reward 推上去；但切换到 DiffusionART 后，视频质量与 Reward 立刻出现显著变化。
+          </div>
+        </div>
+        <div class="hero-links">
+          <a href="https://arxiv.org/abs/2610.12572" target="_blank" rel="noopener">📄 DiffusionART 论文 (arXiv:2610.12572)</a>
+          <a href="https://arxiv.org/abs/2509.16117" target="_blank" rel="noopener">📄 DiffusionNFT 论文 (arXiv:2509.16117)</a>
+        </div>
+      </header>
+
+      <!-- Section 0: Overview -->
+      <section class="section" id="sec-overview">
+        <span class="section-tag tag-blue">Overview</span>
+        <h2>0. 一页总览：DiffusionNFT vs DiffusionART</h2>
+        <p>
+          在线扩散强化学习的核心难题是<strong>信用分配（Credit Assignment）</strong>与<strong>训练稳定性</strong>：反向 SDE 方法（如 Flow-GRPO）靠轨迹步级噪声探索，信用分配效率低；前向方法（如 DiffusionNFT）把 RL 转成监督速度回归，效率高但引入了隐蔽的<strong>前向-反向一致性误差</strong>，被迫用难调的 <strong>EMA 滞后恢复力</strong> 来止崩。DiffusionART 则做了一次精准手术：<strong>在反向 ODE 真实状态上做“先聚合再回归”的速度 MSE 更新</strong>。
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th style="width:18%;">维度</th>
+              <th style="width:41%;">DiffusionNFT（前向加噪正负分支）</th>
+              <th style="width:41%;">DiffusionART（先聚合奖励倾斜 + 反向 ODE 回归）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>训练状态来源</strong></td>
+              <td>拿到 \(x_0\) 后<strong>重新前向加噪</strong>：\(x_t = (1-t)x_0 + t\epsilon\)</td>
+              <td>直接复用<strong>反向 ODE 采样轨迹</strong>缓存的真实状态 \(s_t\) 与 \(v_\theta^{(0)}(s_t)\)</td>
+            </tr>
+            <tr>
+              <td><strong>引导信号构造</strong></td>
+              <td>逐样本隐式拟合条件协方差 \(g = \operatorname{Cov}(r, u_t \mid s_t)\)</td>
+              <td>先在端点层显式聚合 Prompt 级协方差 \(\overline{\operatorname{Cov}}(R, x_0\mid c)\)，再 <strong>RMS 归一化</strong>得 \(G(c)\)</td>
+            </tr>
+            <tr>
+              <td><strong>一致性误差 \(e\)</strong></td>
+              <td><span style="color:var(--nft-red);font-weight:700;">残留 \((2q-1)e \neq 0\)</span>，低噪声时尤为严重</td>
+              <td><span style="color:var(--art-green);font-weight:700;">从构造上恒为 0</span>（直接锚定 \(v_\theta^{(0)}(s_t)\)，不经由 \(v_{\mathrm{fwd}}^{\mathrm{old}}\)）</td>
+            </tr>
+            <tr>
+              <td><strong>稳定化机制</strong></td>
+              <td>依赖<strong>每任务精调 EMA + \(\beta\)</strong>；恢复力易反客为主（参数梯度大 \(4.9\times\)）</td>
+              <td><strong>两步更新</strong>（第 1 步零恢复阻力，第 2 步漂移自适应 \(-d\)）+ <strong>ODE Trust-Region Mask</strong>，免调 EMA</td>
+            </tr>
+            <tr>
+              <td><strong>\(K=4\) 低多样性表现</strong></td>
+              <td>微弱信号 \(g\) 被 \((2q-1)e\)、加噪方差和 EMA 恢复力彻底淹没，几乎推不动</td>
+              <td>RMS 归一化把微小有效差异拉齐为标准推力 \(1\)，跨步同向合力，变化极其显著</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- Section 1: DiffusionNFT Deep Dive -->
+      <section class="section" id="sec-nft">
+        <span class="section-tag tag-red">Part 1 · 深度解剖 DiffusionNFT</span>
+        <h2>1. DiffusionNFT 的数学结构：为什么它会隐藏两种“内耗力”？</h2>
+        <p>
+          为了看清 DiffusionART 到底动了哪一刀，我们必须先把 DiffusionNFT 的损失函数彻底拆开。以下完整整合了侧边栏中对 NFT Loss 展开、前向条件期望和协方差项的逐层追问。
+        </p>
+
+        <h3 id="sec-nft-loss">1.1 Loss 的三行代数展开与逐项解析</h3>
+        <p>
+          定义当前策略相对旧策略的<strong>速度漂移</strong> \(d = v_\theta(s_t) - v_{\mathrm{old}}(s_t)\)、<strong>单样本前向残差</strong> \(h = u_t - v_{\mathrm{old}}(s_t)\)（Rectified Flow 中 \(u_t = x_0 - \epsilon\)），以及归一化得分 \(r \in [0, 1]\)（从而 \(2r-1 \in [-1, 1]\) 为零中心化优势）。DiffusionNFT 构造隐式正负分支速度 \(v_{\theta, \pm} = v_{\mathrm{old}} \pm \beta d\)（\(\beta > 0\)），代入加权 MSE 展开只需三行（Proposition 2）：
+        </p>
+        <div class="eq-box red">
+          <div class="eq-label"><span>DiffusionNFT 损失展开（Proposition 2）</span><span>输出空间负梯度（受力）</span></div>
+          \[
+          \begin{aligned}
+          \mathcal{L}_{\mathrm{NFT}}
+          &= \mathbb{E}_{\mathcal{D}_{\mathrm{old}}}\!\left[r\|v_{\theta,+} - u_t\|_2^2 + (1-r)\|v_{\theta,-} - u_t\|_2^2\right] \\
+          &= \mathbb{E}_{\mathcal{D}_{\mathrm{old}}}\!\left[r\|\beta d - h\|_2^2 + (1-r)\|-\beta d - h\|_2^2\right] \\
+          &= \mathbb{E}_{\mathcal{D}_{\mathrm{old}}}\!\left[\underbrace{-2\beta(2r - 1)\langle d, h\rangle}_{\text{① 线性奖励驱动项}} \;+\; \underbrace{\beta^2 \|d\|_2^2}_{\text{② 二次恢复弹簧}} \right] + \underbrace{\mathbb{E}_{\mathcal{D}_{\mathrm{old}}}\!\left[\|h\|_2^2\right]}_{\text{③ 无关常数项}}
+          \end{aligned}
+          \]
+          \[
+          -\nabla_{v_\theta}\mathcal{L}_{\mathrm{NFT}} = \mathbb{E}_{\mathcal{D}_{\mathrm{old}}}\!\left[\,\underbrace{2\beta(2r - 1)h}_{\text{第一项的推力}} \;-\; \underbrace{2\beta^2 d}_{\text{第二项的拉力}}\,\right]
+          \]
+        </div>
+
+        <div class="grid-3">
+          <div class="term-card green">
+            <h4>① 驱动项：\(-2\beta(2r-1)\langle d, h\rangle\)</h4>
+            <p><strong>几何直觉：</strong>最小化负内积即让漂移 \(d\) 与 \((2r-1)h\) 同向。好样本（\(r>0.5\)）拉近 \(u_t\)，差样本（\(r<0.5\)）推离 \(u_t\)。</p>
+            <p><strong>隐藏陷阱：</strong>对固定状态 \(s_t\) 取条件期望后，它会被拆成<strong>纯引导 \(2g\)</strong> 和<strong>非奖励一致性误差 \((2q-1)e\)</strong>，且单次随机加噪 \(\epsilon\) 引入极高方差。</p>
+          </div>
+          <div class="term-card amber">
+            <h4>② 恢复项：\(+\beta^2 \|d\|_2^2\)</h4>
+            <p><strong>与 Reward 完全无关：</strong>展开时 \(r\beta^2\|d\|^2 + (1-r)\beta^2\|d\|^2 = \beta^2\|d\|^2\)，奖励权重恰好消掉！</p>
+            <p><strong>锚点弹簧：</strong>负梯度 \(-2\beta^2(v_\theta - v_{\mathrm{old}})\) 像拴在 \(v_{\mathrm{old}}\) 上的弹簧。<strong>纯 on-policy 下 \(d=0\)，弹簧失效→训练崩塌</strong>；EMA 保持 \(d \neq 0\) 才拉住不崩。</p>
+          </div>
+          <div class="term-card slate">
+            <h4>③ 常数项：\(+\mathbb{E}[\|h\|_2^2]\)</h4>
+            <p><strong>物理含义：</strong>旧策略在前向 Flow Matching 上的原始误差。</p>
+            <p><strong>对训练无梯度：</strong>\(u_t\) 与 \(v_{\mathrm{old}}\) 均冻结，梯度恒为 \(0\)。但它占据了 loss 绝大部分数值，因此直接盯 NFT 的 loss 曲线往往看不出是否收敛。</p>
+          </div>
+        </div>
+
+        <p>
+          <strong>\(\beta\) 的力学含义：</strong>令单样本梯度为 \(0\) 可得最优漂移 \(d^* = \frac{2r-1}{\beta}h\)。由于第一项与 \(\beta\) 呈一次方、第二项与 \(\beta\) 呈二次方，<strong>\(\beta\) 越大弹簧越硬</strong>（保守但推不动），<strong>\(\beta\) 越小越激进</strong>（容易被一致性误差带崩）。
+        </p>
+
+        <!-- Sub-section 1.2: Many-to-one collision -->
+        <h3 id="sec-nft-collision">1.2 关键概念厘清：\(s_t\) 是啥？\(u_t\) 为什么会变？\(\mathbb{E}[u_t \mid s_t]\) 是对谁取期望？</h3>
+
+        <div class="qa-card">
+          <div class="qa-header">
+            <span class="qa-pill">侧边栏深度追问 · 1</span>
+            <span class="qa-question">“\(h = u_t - v_{\mathrm{old}}\) 取条件期望，令 \(v_{\mathrm{fwd}}^{\mathrm{old}} = \mathbb{E}[u_t \mid s_t]\)，这是对谁取期望？\(s_t\) 是啥？\(u_t\) 不是固定的吗？”</span>
+          </div>
+          <ul>
+            <li><strong>\(s_t = (x_t, t, c)\) 是网络的确定性输入状态</strong>（加噪潜变量、时间步、prompt）。一旦固定 \(s_t\)，旧网络输出 \(v_{\mathrm{old}}(s_t)\) 就是<strong>固定常数向量</strong>。</li>
+            <li><strong>固定 \((x_0, \epsilon)\) 时 \(u_t = x_0 - \epsilon\) 固定；但只固定中间态 \(x_t\) 时，\(u_t\) 是随机变量！</strong>因为前向加噪是<strong>“多对一碰撞（Path Collision）”</strong>：无数对不同的 \((x_0, \epsilon)\) 线性插值 \(x_t = (1-t)x_0 + t\epsilon\) 后会恰好撞在同一个点 \(x_t\) 上（例如“视频 A + \(\epsilon_A\)”与“视频 B + \(\epsilon_B\)”在 \(x_{0.5}\) 交叉，方向 \(u_t\) 完全不同；在 \(t=1\) 时 \(x_1 = \epsilon\) 更是所有视频的共同起点）。</li>
+            <li><strong>期望是对后验 \(Q_{\mathrm{old}}(x_0, \epsilon \mid x_t, t, c)\) 取的</strong>：\(v_{\mathrm{fwd}}^{\mathrm{old}}(s_t) = \mathbb{E}_{Q_{\mathrm{old}}}[u_t \mid s_t]\) 是所有“恰好路过 \(x_t\) 这个十字路口”的直线速度的后验加权平均——即 \(x_0 \sim p_{\mathrm{old}}\) 对应的理想前向速度场。</li>
+            <li><strong>为什么会有偏差 \(e(s_t) \neq 0\)？</strong>网络只看得到 \(s_t\)，所有路过 \(s_t\) 的梯度会叠加到同一个 \(v_\theta(s_t)\) 上，净残差期望 \(\mathbb{E}[h \mid s_t] = v_{\mathrm{fwd}}^{\mathrm{old}}(s_t) - v_{\mathrm{old}}(s_t) = e(s_t)\)。由于有限步 ODE 离散误差、CFG/步数蒸馏和模型容量限制，旧模型实际采样的反向场 \(v_{\mathrm{old}}\) 与其生成分布反推的理想前向场 \(v_{\mathrm{fwd}}^{\mathrm{old}}\) 并不相等。</li>
+          </ul>
+        </div>
+
+        <!-- Interactive Visualization 1: Crossroads / Path Collision & (2q-1)e -->
+        <div class="viz-box">
+          <div class="viz-head">
+            <div class="viz-title"><span class="viz-num">图 1</span>前向加噪“多对一十字路口”与残余一致性误差 \((2q-1)e\)（可交互）</div>
+            <div class="viz-controls">
+              <label>时间步 \(t\)：<input type="range" id="slider-t" min="0.15" max="1.00" step="0.05" value="0.35" /> <span id="val-t" class="mono">0.35</span></label>
+              <label>偏差 \(|e|\)：<input type="range" id="slider-e" min="0" max="1.2" step="0.1" value="0.8" /> <span id="val-e" class="mono">0.8</span></label>
+            </div>
+          </div>
+          <div class="viz-body">
+            <div class="viz-canvas-wrap">
+              <canvas id="canvas-collision" height="330"></canvas>
+            </div>
+            <div class="metric-strip">
+              <div class="metric-pill">
+                <span class="m-label">路口期望得分 \(q = \mathbb{E}[r \mid s_t]\)</span>
+                <span class="m-val" id="m-q" style="color:var(--art-blue);">0.76</span>
+              </div>
+              <div class="metric-pill">
+                <span class="m-label">不平衡系数 \(2q - 1\)</span>
+                <span class="m-val" id="m-imb" style="color:var(--nft-red);">+0.52</span>
+              </div>
+              <div class="metric-pill">
+                <span class="m-label">纯引导幅值 \(\|2g\|\)</span>
+                <span class="m-val" id="m-g" style="color:var(--art-green);">0.68</span>
+              </div>
+              <div class="metric-pill">
+                <span class="m-label">残留误差幅值 \(\|(2q-1)e\|\)</span>
+                <span class="m-val" id="m-res" style="color:var(--nft-red);">0.42</span>
+              </div>
+            </div>
+            <div class="viz-caption">
+              <strong>交互观察：</strong>拖动 <strong>时间步 \(t\)</strong> —— 当 \(t \to 1.0\)（纯噪声）时，中间态不泄露视频好坏，路过此处的正负轨迹势均力敌，\(q \approx 0.5\)，残留误差 \((2q-1)e\) 几乎抵消；但当 \(t\) 减小（中低噪声）时，\(x_t\) 已明显靠近高分或低分视频，路口呈现强偏态（\(q \to 0.85\) 或 \(0.15\)），正负分支对 \(e\) 无法抵消，导致净受力 \(\mathcal{F}_{\mathrm{NFT}} = 2g + (2q-1)e\) 严重偏离真正的纯引导方向 \(2g\)！
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-section 1.3: Covariance term -->
+        <h3 id="sec-nft-cov">1.3 怎么理解协方差项 \(2\operatorname{Cov}(r, u_t \mid s_t)\)？（纯 Reward 引导的本质）</h3>
+
+        <div class="qa-card">
+          <div class="qa-header">
+            <span class="qa-pill">侧边栏深度追问 · 2</span>
+            <span class="qa-question">“\(2g = 2\operatorname{Cov}(r, u_t \mid s_t)\) 是怎么推出来的？几何上代表什么？和 ART 里的协方差有什么区别？”</span>
+          </div>
+          <p><strong>① 一行恒等式拆解：</strong>利用 \(\mathbb{E}[XY] = \operatorname{Cov}(X, Y) + \mathbb{E}[X]\mathbb{E}[Y]\)，令 \(X = 2r - 1,\; Y = u_t - v_{\mathrm{old}}(s_t)\)（固定 \(s_t\) 时 \(v_{\mathrm{old}}\) 是常数，不影响协方差）：</p>
+          <div class="eq-box green" style="margin:10px 0;">
+            \[
+            \mathbb{E}\!\left[(2r-1)(u_t - v_{\mathrm{old}}) \mid s_t\right]
+            = 2\underbrace{\operatorname{Cov}(r, u_t \mid s_t)}_{g\text{（正负分支各贡献一个 }g\text{）}} + (2q - 1)\underbrace{\bigl(v_{\mathrm{fwd}}^{\mathrm{old}} - v_{\mathrm{old}}\bigr)}_{e\text{（前向-反向一致性误差）}}
+            \]
+          </div>
+          <p><strong>② 几何直觉（十字路口的投票）：</strong>展开 \(g = \mathbb{E}\!\left[(r - q)(u_t - v_{\mathrm{fwd}}^{\mathrm{old}}) \mid s_t\right]\) —— 在路口 \(x_t\) 上，通向高分结局（\(r > q\)）的岔路把速度场往自己方向拉，通向低分结局（\(r < q\)）的岔路往反方向推。Lemma 1 严格证明它等价于“好分布的速度场减去原分布的速度场”：\(g = q(v_{\mathrm{fwd}}^+ - v_{\mathrm{fwd}}^{\mathrm{old}}) = (1-q)(v_{\mathrm{fwd}}^{\mathrm{old}} - v_{\mathrm{fwd}}^-)\)。</p>
+          <p><strong>③ Rectified Flow 下的漂亮联系：</strong>由 \(x_t = (1-t)x_0 + t\epsilon\) 消去 \(\epsilon\) 得 \(u_t = \frac{x_0 - x_t}{t}\)，固定 \(s_t\) 时立刻有 \(\operatorname{Cov}(r, u_t \mid s_t) = \frac{1}{t}\operatorname{Cov}(r, x_0 \mid s_t)\)，直指通向高分终局 \(x_0\) 的偏移方向！</p>
+          <table style="margin-top:10px;">
+            <thead>
+              <tr>
+                <th>对比维度</th>
+                <th>DiffusionNFT 的 \(g\)</th>
+                <th>DiffusionART 的 \(\overline{\operatorname{Cov}}\)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>表达式</strong></td>
+                <td>\(\operatorname{Cov}(r, u_t \mid x_t, t, c)\)（<strong>状态级</strong>条件协方差）</td>
+                <td>\(\operatorname{Cov}(R, x_0 \mid c)\)（<strong>Prompt 级</strong>全局协方差）</td>
+              </tr>
+              <tr>
+                <td><strong>重合点</strong></td>
+                <td colspan="2">在 \(t=1\)（纯噪声）时 \(x_1=\epsilon\) 不泄露任何 \(x_0\) 信息，状态条件退化为仅依赖 \(c\)，<strong>两者方向完全重合</strong>！</td>
+              </tr>
+              <tr>
+                <td><strong>实现代价</strong></td>
+                <td>无法在每个 \(x_t\) 采样多条轨迹显式估计，只能靠单样本加噪蒙特卡洛梯度隐式逼近 \(\Rightarrow\) 高方差 + 残留 \((2q-1)e\)</td>
+                <td>直接在端点层用 \(K\) 条干净样本显式算出干净向量再广播 \(\Rightarrow\) 零误差 \(e\)、极低方差、跨步高度对齐</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Section 2: The Core Bottleneck & Bridge to ART -->
+      <section class="section" id="sec-bridge">
+        <span class="section-tag tag-amber">Part 2 · 从诊断到破局</span>
+        <h2>2. 归结症结：为什么要去除 NFT 的一致性误差与“反客为主”的恢复力？</h2>
+        <p>
+          把第一章的两条发现拼起来，就能看到 DiffusionNFT 在大模型/视频任务上陷入<strong>“一放就崩、一收就推不动”</strong>的深层力学根源：
+        </p>
+        <ol>
+          <li><strong>残留一致性误差 \((2q-1)e\) 逼出了 EMA</strong>：纯 on-policy 时 \(d=0\)，弹簧失效，未抵消完的 \((2q-1)e\) 直接导致梯度爆炸崩塌。</li>
+          <li><strong>跨状态梯度聚合时的“反客为主”悖论</strong>：NFT 不同样本与不同加噪步上的引导方向高度杂乱，汇总到神经网络参数梯度时<strong>大量相互抵消</strong>；而恢复力 \(-2\beta^2 d\) 在所有状态上都指向同一个锚点 \(v_{\mathrm{old}}\)，方向高度一致、<strong>几乎不抵消</strong>！论文实测显示：在第二次更新时，<strong>恢复力在输出空间的 RMS 比引导小 \(9.4\times\)，但汇总到参数梯度后的范数反而比引导大 \(4.9\times\)</strong>。</li>
+          <li><strong>最终结果</strong>：如果调强 EMA / \(\beta\) 稳住训练，恢复力就会把模型死死按在 \(v_{\mathrm{old}}\) 附近，Reward 长期横盘（论文中 Wan2.1-I2V-14B 上的 NFT 就极早进入平台期）。</li>
+        </ol>
+
+        <!-- Interactive Visualization 2: NFT Gradient Cancellation Paradox & Beta/EMA Dilemma -->
+        <div class="viz-box">
+          <div class="viz-head">
+            <div class="viz-title"><span class="viz-num">图 2</span>NFT 的“恢复力反客为主”悖论 vs ART 的合力对齐（可交互）</div>
+            <div class="viz-controls">
+              <div class="btn-group" id="paradox-mode">
+                <button class="btn-toggle active" data-mode="nft-loose">NFT：去 EMA / 弱 \(\beta\)（崩塌）</button>
+                <button class="btn-toggle" data-mode="nft-tight">NFT：强 EMA / 大 \(\beta\)（推不动）</button>
+                <button class="btn-toggle" data-mode="art">ART：先聚合 + 两步自适应（又快又稳）</button>
+              </div>
+            </div>
+          </div>
+          <div class="viz-body">
+            <canvas id="canvas-paradox" height="310"></canvas>
+            <div class="viz-caption" id="paradox-caption">
+              点击上方模式按钮切换对比：观察每个状态的局部输出受力（左）如何通过反向传播汇总成最终的参数更新梯度（右）。
+            </div>
+          </div>
+        </div>
+
+        <div class="bridge-grid">
+          <div class="term-card red">
+            <h4>❌ DiffusionNFT 的两大病灶</h4>
+            <p><strong>病灶 1：前向-反向一致性误差 \((2q-1)e\)</strong><br/>目标经由前向加噪反推 \(v_{\mathrm{fwd}}^{\mathrm{old}}\)，与反向采样场 \(v_{\mathrm{old}}\) 脱节，低噪声步残留误差大、且单样本 \(\epsilon\) 方差高。</p>
+            <p><strong>病灶 2：滞后 EMA 恢复力反杀引导</strong><br/>依赖任务专属 EMA 滞后和 \(\beta\) 提供静态拉力；由于跨状态引导互消、恢复力同向叠加，为了不崩只能牺牲优化速度。</p>
+          </div>
+          <div class="bridge-arrow">➔</div>
+          <div class="term-card green">
+            <h4>✅ DiffusionART 的针对性手术</h4>
+            <p><strong>手术 1：Aggregation-First（彻底消除 \(e\)）</strong><br/>放弃前向重加噪，直接在端点层聚合 \(K\) 条轨迹算出 \(G(c)\)，并锚定在反向 ODE 真实速度 \(v_\theta^{(0)}(s_t)\) 上 \(\Rightarrow e \equiv 0\)，跨步方向完全对齐！</p>
+            <p><strong>手术 2：摆脱 EMA 滞后恢复力，改为两步自适应护栏</strong><br/>Update 1 <strong>零恢复阻力</strong>全力推进；Update 2 仅在必要处引入与漂移成正比的轻量化恢复力 \(-d(s_t)\) + Trust-Region Mask，不再压死引导。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3: DiffusionART Mechanics -->
+      <section class="section" id="sec-art">
+        <span class="section-tag tag-green">Part 3 · DiffusionART 核心做法</span>
+        <h2>3. DiffusionART 三大机制详解与可视化</h2>
+        <p>
+          DiffusionART（<em>Diffusion Reinforcement with Aggregation-First Reward Tilting</em>）非常简洁：整个迭代只需要 <strong>ODE 采样缓存 \(\to\) 端点协方差聚合 + RMS 归一化 \(\to\) 两步 Masked MSE 更新</strong>，没有任何 EMA 衰减曲线需要调参，也无需可微 Reward 模型。
+        </p>
+
+        <h3 id="sec-art-agg">3.1 机制一：Aggregation-First Guidance（指数倾斜 + 协方差 + RMS 归一化）</h3>
+        <p>
+          每轮迭代，ART 希望将当前 rollout 策略分布 \(p_{\mathrm{old}}(x_0 \mid c)\) 沿高 Reward 方向做指数倾斜：\(p_\tau(x_0 \mid c) \propto p_{\mathrm{old}}(x_0 \mid c)\exp(\tau R(x_0, c))\)。论文 Lemma 2 证明其在 \(\tau=0\) 处的一阶方向恰好是 Reward 与端点 \(x_0\) 的协方差，而且在 Rectified Flow 中 \(u_t = x_0 - \epsilon\)（\(\epsilon \perp x_0\)），因此在所有噪声层都有 \(\operatorname{Cov}(R, u_t \mid c) = \operatorname{Cov}(R, x_0 \mid c)\)。
+        </p>
+        <div class="eq-box green">
+          <div class="eq-label"><span>Equation (5) · 端点层协方差聚合、RMS 归一化与冻结回归目标</span><span>核心公式</span></div>
+          \[
+          \overline{\operatorname{Cov}}(R, x_0 \mid c) = \frac{1}{K}\sum_{i=1}^{K}(R_i - \bar{R}_c)\bigl(x_0^{(i)} - \bar{x}_{0,c}\bigr),
+          \qquad
+          G(c) = \frac{\overline{\operatorname{Cov}}}{\operatorname{RMS}\!\left(\overline{\operatorname{Cov}}\right)}
+          \]
+          \[
+          v_{\mathrm{tgt}}^{\mathrm{ART}}(s_t) = v_\theta^{(0)}(s_t) + G(c) \quad \text{（广播到该 prompt 的所有 ODE 轨迹状态 } s_t \text{）}
+          \]
+        </div>
+
+        <!-- Sidebar QA cards for ART -->
+        <div class="grid-2" id="sec-art-qa">
+          <div class="qa-card" style="margin:0;">
+            <div class="qa-header">
+              <span class="qa-pill">侧边栏深度追问 · 3</span>
+              <span class="qa-question">“\(\tau=0\) 时，\(\exp(\tau R)\) 不就没用了吗？”</span>
+            </div>
+            <p style="font-size:13.8px;"><strong>核心：是“先对 \(\tau\) 求导，再代入 \(\tau=0\)”！</strong>就像 \(f(\tau)=e^{\tau R}\)，先求导 \(f'(\tau)=Re^{\tau R}\) 再代 \(\tau=0\) 得到 \(f'(0)=R\)，\(\exp\) 在求导瞬间把 \(R\) 拉下来了。</p>
+            <p style="font-size:13.8px;">记 \(\mu(\tau) = \frac{M(\tau)}{Z(\tau)} = \frac{\mathbb{E}[x_0 e^{\tau R}]}{\mathbb{E}[e^{\tau R}]}\)，由商法则求导后再令 \(\tau=0\)（此时 \(e^0=1, Z(0)=1\)）：</p>
+            <div style="background:#fff;border:1px solid var(--purple-bd);border-radius:8px;padding:8px 10px;margin:8px 0;overflow-x:auto;font-size:13px;">
+              \[
+              \mu'(0) = \frac{\mathbb{E}[x_0 R]\cdot 1 - \mathbb{E}[x_0]\mathbb{E}[R]}{1^2} = \operatorname{Cov}_{p_{\mathrm{old}}}(R, x_0)
+              \]
+            </div>
+            <p style="font-size:13.5px;margin-bottom:0;"><strong>为什么故意取 \(\tau=0\) 一阶切线？</strong>① 避免小 group（\(K=4\)）里大 \(\tau\) 引发的 softmax 权重塌缩到单一样本，所有样本按 \((R_i-\bar{R}_c)\) 平滑参与；② 标量步长 \(\tau\) 会被下一步的 <strong>RMS 归一化直接约掉</strong>，少一个超参！</p>
+          </div>
+
+          <div class="qa-card" style="margin:0;">
+            <div class="qa-header">
+              <span class="qa-pill">侧边栏深度追问 · 4</span>
+              <span class="qa-question">“\((x_0^{(i)} - \bar{x}_{0,c})\) 减去的是旧方向吗？”</span>
+            </div>
+            <p style="font-size:13.8px;"><strong>不是旧模型的速度场 \(v_\theta^{(0)}\)！</strong>它减去的是当前 prompt 下这 \(K\) 条 rollout 生成的干净视频端点的<strong>组均值</strong> \(\bar{x}_{0,c} = \frac{1}{K}\sum_{i=1}^K x_0^{(i)}\)（即“平均视频”），衡量第 \(i\) 条视频相对组平均多出来的特征。</p>
+            <p style="font-size:13.8px;"><strong>数学等价但数值更稳：</strong>因 \(\sum_i(R_i-\bar{R}_c)=0\)，理论上减不减 \(\bar{x}_{0,c}\) 精确值相同；但在<strong>4 条视频极接近</strong>的场景下，先减组均值再相乘能显著减少浮点精度损失！</p>
+            <p style="font-size:13.5px;margin-bottom:0;"><strong>“旧方向”在哪用上？</strong>在下一步构造目标 \(v_{\mathrm{tgt}}^{\mathrm{ART}}(s_t) = v_\theta^{(0)}(s_t) + G(c)\) 时才加上。因 Rectified Flow 中 \(u_t = x_0 - \epsilon\) 对 \(x_0\) 线性系数为 \(1\)，端点空间偏移可直接平移到速度空间。</p>
+          </div>
+        </div>
+
+        <!-- Interactive Visualization 3: ART Endpoint Aggregation -> RMS -> Broadcast -->
+        <div class="viz-box">
+          <div class="viz-head">
+            <div class="viz-title"><span class="viz-num">图 3</span>Aggregation-First 全流程：\(K=4\) 端点聚合 \(\to\) RMS 归一化 \(\to\) 广播至 ODE 轨迹（可交互）</div>
+            <div class="viz-controls">
+              <div class="btn-group" id="art-preset">
+                <button class="btn-toggle" data-spread="1.0">常规多样性 Rollout</button>
+                <button class="btn-toggle active" data-spread="0.18">低多样性（4条视频很接近）</button>
+              </div>
+              <label>散布度 \(\sigma\)：<input type="range" id="slider-spread" min="0.06" max="1.10" step="0.02" value="0.18" /> <span id="val-spread" class="mono">0.18</span></label>
+            </div>
+          </div>
+          <div class="viz-body">
+            <canvas id="canvas-art-agg" height="330"></canvas>
+            <div class="viz-caption">
+              <strong>交互观察：</strong>把散布度 \(\sigma\) 调到很小（如 <span class="mono">0.10</span>，模拟 4 条视频非常接近）：左侧的原始协方差箭头 \(\overline{\operatorname{Cov}}\)（浅绿色）几乎缩成一个点；但经过 <strong>RMS 归一化</strong>后，右侧广播到 ODE 每个去噪步的引导向量 \(G(c)\)（深绿色）依然保持<strong>标准单位长度 1.0</strong>，且所有时间步（\(t=0.9, 0.6, 0.3\)）方向完全对齐，直接加在真实 ODE 预测 \(v_\theta^{(0)}(s_t)\) 上，零一致性误差！
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-section 3.2: Two-Update Restoration -->
+        <h3 id="sec-art-twostep">3.2 机制二：Two-Update Restoration（两步更新替代 EMA）</h3>
+        <p>
+          ART 把每次 rollout 收集的数据切成两个<strong>互不相交的 minibatch \(B_1, B_2\)</strong>，共用同一套冻结目标 \(v_{\mathrm{tgt}}^{\mathrm{ART}} = v_\theta^{(0)} + G(c)\)，依次各做一次 MSE 梯度更新。令位移 \(d(s_t) = v_\theta(s_t) - v_\theta^{(0)}(s_t)\)，两步的受力呈现出极优雅的自动切换：
+        </p>
+        <div class="grid-2">
+          <div class="term-card green">
+            <h4>Step 1（在 \(B_1\) 上，初始 \(v_\theta = v_\theta^{(0)} \Rightarrow d = 0\)）</h4>
+            <div style="background:#fff;border-radius:8px;padding:8px 12px;margin:8px 0;border:1px solid var(--art-green-bd);">
+              \[
+              -\left.\nabla_{v_\theta}\mathcal{L}_\theta\right|_{v_\theta^{(0)}} = \frac{2w}{D}\, G(c)
+              \]
+            </div>
+            <p><strong>零恢复阻力，全力推进！</strong>此时模型尚未偏移，没有任何弹簧阻力，所有状态整齐划一地沿着 \(G(c)\) 推进到 \(v_\theta^{(1)}\)。</p>
+          </div>
+          <div class="term-card blue">
+            <h4>Step 2（在 \(B_2\) 上，此时 \(v_\theta = v_\theta^{(1)} \Rightarrow d \neq 0\)）</h4>
+            <div style="background:#fff;border-radius:8px;padding:8px 12px;margin:8px 0;border:1px solid var(--art-blue-bd);">
+              \[
+              -\left.\nabla_{v_\theta}\mathcal{L}_\theta\right|_{v_\theta^{(1)}} = \frac{2w}{D}\,\bigl(G(c) - d(s_t)\bigr)
+              \]
+            </div>
+            <p><strong>漂移自适应恢复！</strong>自然涌现出与当前状态漂移量成正比的拉回力 \(-d(s_t)\)：跑得太远的状态自动刹车拉回，跑得慢的状态继续吸收引导——<strong>完全无需调 EMA 衰减曲线</strong>。</p>
+          </div>
+        </div>
+
+        <!-- Visualization 4: Two-Update SVG Diagram -->
+        <div class="viz-box">
+          <div class="viz-head">
+            <div class="viz-title"><span class="viz-num">图 4</span>Two-Update 力学演化图解：第一步纯推力 \(\to\) 第二步自适应恢复</div>
+          </div>
+          <div class="viz-body">
+            <svg viewBox="0 0 860 220" width="100%" style="display:block;background:#fcfdff;border-radius:8px;">
+              <defs>
+                <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+                </marker>
+                <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+                </marker>
+                <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+                </marker>
+                <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+                </marker>
+              </defs>
+
+              <!-- Panel 1: Step 1 -->
+              <rect x="14" y="14" width="390" height="192" rx="12" fill="#f4fdf9" stroke="#a7f3d0" stroke-width="1.5"/>
+              <text x="32" y="38" font-size="13.5" font-weight="700" fill="#065f46">Update 1（Minibatch B₁）：d = 0，纯引导无阻力</text>
+              <!-- Axis -->
+              <line x1="48" y1="128" x2="370" y2="128" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="4 4"/>
+              <!-- v0 point -->
+              <circle cx="96" cy="128" r="8" fill="#1e293b"/>
+              <text x="80" y="154" font-size="12.5" font-weight="700" fill="#1e293b">vθ⁽⁰⁾</text>
+              <text x="64" y="170" font-size="11" fill="#64748b">起点 (d = 0)</text>
+              <!-- Target point -->
+              <circle cx="326" cy="128" r="8" fill="#059669" fill-opacity="0.2" stroke="#059669" stroke-width="2"/>
+              <text x="292" y="154" font-size="12.5" font-weight="700" fill="#059669">v_tgt = vθ⁽⁰⁾+G(c)</text>
+              <!-- Force arrow G(c) -->
+              <line x1="106" y1="128" x2="312" y2="128" stroke="#059669" stroke-width="4" marker-end="url(#arr-green)"/>
+              <text x="176" y="114" font-size="13" font-weight="700" fill="#059669">净推力 = +G(c)</text>
+              <text x="148" y="84" font-size="11.5" fill="#047857">所有状态方向一致 → 果断更新至 vθ⁽¹⁾</text>
+
+              <!-- Middle connector -->
+              <line x1="410" y1="110" x2="444" y2="110" stroke="#64748b" stroke-width="2.5" marker-end="url(#arr-slate)"/>
+              <text x="412" y="96" font-size="11" font-weight="700" fill="#475569">θ 更新</text>
+
+              <!-- Panel 2: Step 2 -->
+              <rect x="454" y="14" width="392" height="192" rx="12" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5"/>
+              <text x="472" y="38" font-size="13.5" font-weight="700" fill="#1e40af">Update 2（Minibatch B₂）：漂移自适应恢复</text>
+
+              <!-- Case A: small drift -->
+              <text x="474" y="66" font-size="11.5" font-weight="700" fill="#334155">状态 A（漂移小）：引导主导</text>
+              <circle cx="506" cy="88" r="6" fill="#1e293b"/>
+              <text x="494" y="106" font-size="10.5" fill="#64748b">vθ⁽⁰⁾</text>
+              <circle cx="576" cy="88" r="7" fill="#2563eb"/>
+              <text x="564" y="106" font-size="10.5" font-weight="700" fill="#2563eb">vθ⁽¹⁾</text>
+              <circle cx="776" cy="88" r="6" fill="#059669" fill-opacity="0.25" stroke="#059669" stroke-width="2"/>
+              <text x="762" y="106" font-size="10.5" fill="#059669">v_tgt</text>
+              <line x1="584" y1="88" x2="764" y2="88" stroke="#059669" stroke-width="3" marker-end="url(#arr-green)"/>
+              <line x1="569" y1="81" x2="515" y2="81" stroke="#d97706" stroke-width="2.5" marker-end="url(#arr-amber)"/>
+              <text x="640" y="79" font-size="11" font-weight="700" fill="#059669">G(c) - d &gt; 0（继续前进）</text>
+
+              <!-- Case B: overshoot / large drift -->
+              <text x="474" y="138" font-size="11.5" font-weight="700" fill="#334155">状态 B（跑过头 / 漂移大）：恢复力自动拉回</text>
+              <circle cx="506" cy="164" r="6" fill="#1e293b"/>
+              <text x="494" y="184" font-size="10.5" fill="#64748b">vθ⁽⁰⁾</text>
+              <circle cx="676" cy="164" r="6" fill="#059669" fill-opacity="0.25" stroke="#059669" stroke-width="2"/>
+              <text x="662" y="184" font-size="10.5" fill="#059669">v_tgt</text>
+              <circle cx="796" cy="164" r="7" fill="#dc2626"/>
+              <text x="780" y="184" font-size="10.5" font-weight="700" fill="#dc2626">vθ⁽¹⁾(过冲)</text>
+              <line x1="788" y1="164" x2="688" y2="164" stroke="#d97706" stroke-width="3.5" marker-end="url(#arr-amber)"/>
+              <text x="692" y="153" font-size="11" font-weight="700" fill="#b45309">G(c) - d 反向拉回！</text>
+            </svg>
+          </div>
+        </div>
+
+        <!-- Sub-section 3.3: Trust-Region Masking -->
+        <h3 id="sec-art-mask">3.3 机制三：面向 ODE 的 Trust-Region Masking（只拦外漂，放行回拉）</h3>
+        <p>
+          ODE 采样是确定性的，无法直接算概率转移的 KL 散度。ART 借用 Flow-GRPO 的 ODE-to-SDE 映射，仅在计算掩码时构造虚拟参考高斯转移 \(q_\theta(\cdot \mid s_t)\) 与 \(q_{\mathrm{old}}(\cdot \mid s_t)\)（rollout 本身保持高效 ODE），推导出速度域的 KL 代理指标：
+        </p>
+        <div class="eq-box">
+          <div class="eq-label"><span>Equations (7)-(8) · ODE KL 代理与不对称 Trust-Region 掩码</span><span>固定 \(\nu=0.8,\;\delta=10^{-5}\)</span></div>
+          \[
+          m(s_t) = \frac{\|\mu(s_t, v_\theta) - \mu(s_t, v_\theta^{(0)})\|_2^2}{2 D \sigma_{\mathrm{ref}}^2(t)},
+          \qquad
+          w(s_t) = t\Bigl[\,1 - \mathbf{1}\{m(s_t) \ge \delta\}\,\mathbf{1}\{\langle d(s_t),\, G(c) - d(s_t)\rangle > 0\}\,\Bigr]
+          \]
+        </div>
+        <ul>
+          <li><strong>不对称拦截（Inspired by Flow-DPPO）</strong>：只有当某个状态<strong>既越过 KL 边界</strong>（\(m(s_t) \ge \delta\)）<strong>又还在继续往外推</strong>（\(\langle d, G-d \rangle > 0\)）时，才将权重置为 \(0\)；如果越界后梯度方向是<strong>往回拉</strong>（\(\langle d, G-d \rangle \le 0\)），则予以放行，保留宝贵的自我纠偏能力！</li>
+          <li><strong>高噪声步加权 \(t\)</strong>：直接乘以时间步 \(t\)，重点优化决定视频整体构图、光影与主体运动的高噪声阶段。</li>
+          <li><strong>天然支持 Pairwise 与极小 \(K\)</strong>：把 \(K\) 条视频两两配对赋 \((1,0)\) 标签即可替换标量 Reward；论文在 HunyuanVideo-13B 上甚至用 \(K=2\) 就能跑出接近 \(K=8\) 的 VQ 指标，同时节省 \(3.4\times\) 算力。</li>
+        </ul>
+
+        <!-- Interactive Visualization 5: Trust-Region Masking Geometry -->
+        <div class="viz-box">
+          <div class="viz-head">
+            <div class="viz-title"><span class="viz-num">图 5</span>ODE Trust-Region Masking 几何演示：拖动 \(v_\theta^{(1)}\) 体验“拦外放内”（可交互）</div>
+            <div class="viz-controls">
+              <label>漂移角度 \(\theta\)：<input type="range" id="slider-tr-ang" min="-180" max="180" step="5" value="20" /> <span id="val-tr-ang" class="mono">20°</span></label>
+              <label>漂移幅度 \(|d|\)：<input type="range" id="slider-tr-rad" min="0.2" max="2.1" step="0.05" value="1.35" /> <span id="val-tr-rad" class="mono">1.35</span></label>
+            </div>
+          </div>
+          <div class="viz-body">
+            <canvas id="canvas-trust" height="290"></canvas>
+            <div class="viz-caption" id="trust-caption">
+              拖动上方滑块改变当前位移向量 \(d = v_\theta^{(1)} - v_\theta^{(0)}\) 的大小和角度，观察系统何时触发 Mask 拦截、何时放行恢复修正。
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 4: User's Specific Scenario -->
+      <section class="section" id="sec-scenario">
+        <span class="section-tag tag-purple">Part 4 · 回到你的实战场景</span>
+        <h2>4. 当 Rollout 多样性很差（\(K=4\) 差异极小）时，ART 的核心优势是什么？</h2>
+        <p>
+          回到你最初的实验观察：<strong>“每个 prompt 采样 4 条视频，4 条视频非常接近。用 DiffusionNFT 几乎推不动 Reward，换成 DiffusionART 后视频有非常显著的变化。”</strong>下面通过一个互动模拟器，把“Rollout 组内多样性 \(\sigma_{\text{rollout}}\)”从大调到小，直观对比两种算法的净有效信号变化。
+        </p>
+
+        <!-- Interactive Visualization 6: Low-diversity Rollout Simulator -->
+        <div class="viz-box">
+          <div class="viz-head">
+            <div class="viz-title"><span class="viz-num">图 6</span>低多样性 Rollout 场景模拟器（\(K=4\)）：NFT 净信号枯竭 vs ART 稳健放大（可交互）</div>
+            <div class="viz-controls">
+              <label>Rollout 多样性 \(\sigma_{\text{rollout}}\)：<input type="range" id="slider-div" min="0.05" max="1.00" step="0.01" value="0.14" /> <span id="val-div" class="mono">0.14（极低差异）</span></label>
+            </div>
+          </div>
+          <div class="viz-body">
+            <canvas id="canvas-diversity" height="310"></canvas>
+            <div class="metric-strip">
+              <div class="metric-pill">
+                <span class="m-label">NFT 纯引导信号幅值</span>
+                <span class="m-val" id="d-nft-sig" style="color:var(--art-green);">0.14</span>
+              </div>
+              <div class="metric-pill">
+                <span class="m-label">NFT 干扰 + 恢复阻力</span>
+                <span class="m-val" id="d-nft-noise" style="color:var(--nft-red);">0.86</span>
+              </div>
+              <div class="metric-pill">
+                <span class="m-label">NFT 有效推进占比</span>
+                <span class="m-val" id="d-nft-snr" style="color:var(--nft-red);">14%</span>
+              </div>
+              <div class="metric-pill">
+                <span class="m-label">ART 归一化有效推力</span>
+                <span class="m-val" id="d-art-sig" style="color:var(--art-green);">1.00（锁定）</span>
+              </div>
+            </div>
+            <div class="viz-caption">
+              <strong>直观结论：</strong>向右拖动滑块（高多样性）时，NFT 还能靠较强的 \(g\) 挣脱噪声和弹簧推进；向左拖动滑块进入你的真实场景（\(\sigma \approx 0.10 \sim 0.20\)），NFT 的引导信号随样本差异线性萎缩，彻底被一致性误差 \((2q-1)e\)、前向加噪方差与 EMA 弹簧吞噬；而 ART 凭借 <strong>RMS 归一化 + 零误差 \(e\) + 共享方向对齐</strong>，依然保持清晰有力的有效推力！
+            </div>
+          </div>
+        </div>
+
+        <h3>4.1 低多样性场景下 ART 胜出的四大叠加优势</h3>
+        <div class="grid-2">
+          <div class="term-card green">
+            <h4>1. RMS 归一化自动把“微小有效差异”拉齐到标准步长</h4>
+            <p>当 4 条视频非常接近时，\((x_0^{(i)}-\bar{x}_{0,c})\) 和 \((R_i-\bar{R}_c)\) 都很小，原始协方差 \(\overline{\operatorname{Cov}}\) 数值极微弱。NFT 的更新量直接受制于差异幅值，落入“推不动区”；而 ART 通过 \(G(c) = \overline{\operatorname{Cov}}/\operatorname{RMS}(\overline{\operatorname{Cov}})\) 强制把引导向量的均方根拉到 \(1\) —— <strong>只要 4 条视频之间存在一丁点与 Reward 相关的方向差异，就会被等幅提取并放大成固定力度的目标推力</strong>。</p>
+          </div>
+          <div class="term-card blue">
+            <h4>2. 彻底清除 \((2q-1)e\) 与重加噪方差，信噪比跃升</h4>
+            <p>样本量只有 \(K=4\) 且信号本身微弱时，最怕被大噪声淹没。NFT 既要重新采样 \(\epsilon\)，又要背负未抵消的 \((2q-1)e\)，微弱信号瞬间失真；ART 在端点层先做完 4 条视频聚合，直接锚定反向 ODE 速度场，彻底移除 \(e\)，信噪比大幅领先。</p>
+          </div>
+          <div class="term-card blue">
+            <h4>3. 同 prompt 全步共享 \(G(c)\) + Update 1 零恢复阻力</h4>
+            <p>相比 NFT 中跨状态引导互相抵消、EMA 恢复力以 \(4.9\times\) 梯度范数反客为主，ART 让 4 条视频的所有去噪步朝同一个 \(G(c)\) 合力推进，且第一步更新没有任何恢复阻力，参数移动果断得多。</p>
+          </div>
+          <div class="term-card green">
+            <h4>4. 权重因子 \(t\) 直击高噪声阶段，视频视觉变化直观</h4>
+            <p>视频的整体构图、光影质感与大幅度运动主要在高噪声步（\(t\) 较大）定型。ART 的损失权重前乘 \(t\)，并且每个高噪声步都收到清晰完整的 \(G(c)\)，因此训练后视频的观感变化非常直接。</p>
+          </div>
+        </div>
+
+        <div class="warn-box" id="sec-checklist">
+          <h4>⚠️ 双刃剑提醒与工程落地 Checklist（低多样性场景必看）</h4>
+          <p>
+            <strong>警惕“纯噪声被 RMS 归一化强行放大”导致的 Reward Hacking：</strong>因为 \(\operatorname{RMS}(\overline{\operatorname{Cov}})\) 不区分信号的绝对强度，如果某个 prompt 下 4 条视频的差异真的只是无意义的随机抖动，或者 Reward Model 对极相近视频的打分充满噪声，归一化依然会把它放大成单位推力，长训容易出现过饱和、过度锐化或偏离文本指令。
+          </p>
+          <ul style="margin-bottom:0;">
+            <li><strong>① 监控组内 Reward 标准差 \(\operatorname{std}(R_c)\)</strong>：如果某些 prompt 下 4 条视频打分几乎完全一致（\(\operatorname{std}(R_c)\) 低于安全阈值），建议直接跳过或衰减该 prompt 的 loss 权重，防止把纯数值噪声归一化放大。</li>
+            <li><strong>② 同步盯住多维度指标（尤其文视对齐 TA）</strong>：在优化画质（VQ）/ 运动质量（MQ）时，务必在验证集上同步追踪文本对齐度（TA），防止模型为了迎合单一打分器而“跑偏”。</li>
+            <li><strong>③ 核对两步更新与 Trust-Region Mask 是否生效</strong>：确认训练代码确实把 rollout 拆成了两个不相交的 minibatch，且启用了 \(\delta = 10^{-5}\) 的不对称掩码；若缺少第二步恢复或 mask，低多样性下前期涨分极快但中后期容易崩塌。</li>
+            <li><strong>④ 排查 Rollout 多样性偏低的根因</strong>：若是步数蒸馏 / CFG 蒸馏视频模型导致 ODE 轨迹趋同，可检查 4 条视频的初始噪声种子是否完全独立，并结合人工抽检视频主观观感合理控制学习率与早停步数。</li>
+          </ul>
+        </div>
+      </section>
+
+      <footer class="footer">
+        整理自 DiffusionART (arXiv:2610.12572) · DiffusionNFT (arXiv:2509.16117) 与完整技术讨论记录
+      </footer>
+    </main>
+  </div>
+
+  <script src="assets/note.js"></script>
+</body>
+</html>
