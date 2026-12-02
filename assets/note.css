@@ -524,7 +524,7 @@ tr:nth-child(even) td { background: #fcfdff; }
 @media (max-width: 960px) {
   .layout { grid-template-columns: 1fr; padding: 16px 14px 60px; }
   .toc { position: static; max-height: none; }
-  .grid-3, .grid-2, .metric-strip, .bridge-grid { grid-template-columns: 1fr; }
+  .grid-3, .grid-2, .metric-strip, .bridge-grid { grid-template-columns: minmax(0, 1fr); }
   .bridge-arrow { transform: rotate(90deg); }
   .section { padding: 22px 18px; }
   .hero { padding: 26px 20px; }
